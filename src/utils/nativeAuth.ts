@@ -21,6 +21,8 @@ export interface CapacitorFirebaseAuthPlugin {
 export interface CapacitorRuntime {
   isNativePlatform?: () => boolean;
   getPlatform?: () => string;
+  isPluginAvailable?: (name: string) => boolean;
+  registerPlugin?: <T = unknown>(name: string) => T;
   Plugins?: {
     FirebaseAuthentication?: CapacitorFirebaseAuthPlugin;
   };
@@ -52,6 +54,29 @@ function getGlobalCapacitor(runtime?: CapacitorRuntime | null): CapacitorRuntime
   }
   if (typeof window === 'undefined') return undefined;
   return (window as unknown as { Capacitor?: CapacitorRuntime }).Capacitor;
+}
+
+function resolveFirebaseAuthPlugin(
+  cap?: CapacitorRuntime
+): CapacitorFirebaseAuthPlugin | undefined {
+  if (!cap) return undefined;
+  if (
+    typeof cap.isPluginAvailable === 'function' &&
+    !cap.isPluginAvailable('FirebaseAuthentication')
+  ) {
+    return undefined;
+  }
+  if (cap.Plugins?.FirebaseAuthentication) {
+    return cap.Plugins.FirebaseAuthentication;
+  }
+  if (typeof cap.registerPlugin === 'function') {
+    try {
+      return cap.registerPlugin<CapacitorFirebaseAuthPlugin>('FirebaseAuthentication');
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -92,6 +117,14 @@ function extractRawErrorMessage(error: unknown): string {
   return String(error);
 }
 
+function extractShortDiagnosticCode(error: unknown): string {
+  const raw =
+    error instanceof NativeGoogleAuthError ? error.rawMessage : extractRawErrorMessage(error);
+  const cleaned = raw.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  return cleaned.length > 80 ? `${cleaned.slice(0, 77)}...` : cleaned;
+}
+
 export function isUserCancelledAuthError(error: unknown): boolean {
   if (error instanceof NativeGoogleAuthError && error.code === 'native/cancelled') {
     return true;
@@ -120,7 +153,8 @@ function shouldFallbackToLegacyGoogleSignIn(error: unknown): boolean {
     msg.includes('credentialmanager') ||
     msg.includes('getcredentialunsupportedexception') ||
     msg.includes('provider configuration') ||
-    msg.includes('cannot find a matching credential')
+    msg.includes('cannot find a matching credential') ||
+    msg.includes('auth_api_credentials_begin_sign_in')
   );
 }
 
@@ -131,6 +165,13 @@ function classifyNativeError(error: unknown): NativeGoogleAuthError {
 
   if (isUserCancelledAuthError(error)) {
     return new NativeGoogleAuthError('native/cancelled', raw);
+  }
+  if (
+    lower.includes('not implemented') ||
+    lower.includes('plugin is not implemented') ||
+    lower.includes('firebaseauthentication') && lower.includes('unimplemented')
+  ) {
+    return new NativeGoogleAuthError('native/plugin-unavailable', raw);
   }
   if (
     lower.includes('developer_error') ||
@@ -162,7 +203,7 @@ export async function signInWithNativeGoogle(
   runtime?: CapacitorRuntime | null
 ): Promise<NativeGoogleCredential> {
   const cap = getGlobalCapacitor(runtime);
-  const plugin = cap?.Plugins?.FirebaseAuthentication;
+  const plugin = resolveFirebaseAuthPlugin(cap);
   if (!plugin || typeof plugin.signInWithGoogle !== 'function') {
     throw new NativeGoogleAuthError(
       'native/plugin-unavailable',
@@ -202,7 +243,7 @@ export async function signInWithNativeGoogle(
  */
 export async function signOutNativeGoogle(runtime?: CapacitorRuntime | null): Promise<void> {
   if (!isNativeCapacitorPlatform(runtime)) return;
-  const plugin = getGlobalCapacitor(runtime)?.Plugins?.FirebaseAuthentication;
+  const plugin = resolveFirebaseAuthPlugin(getGlobalCapacitor(runtime));
   if (!plugin || typeof plugin.signOut !== 'function') return;
   try {
     await plugin.signOut();
@@ -220,17 +261,20 @@ export function formatGoogleAuthError(error: unknown, isNative: boolean): string
     return null;
   }
 
+  const detail = extractShortDiagnosticCode(error);
+  const detailSuffix = detail ? ` (${detail})` : '';
+
   if (error instanceof NativeGoogleAuthError) {
     switch (error.code) {
       case 'native/plugin-unavailable':
         return 'Bản APK này chưa tích hợp bộ đăng nhập Google gốc cho Android. Hãy cập nhật bản APK mới nhất từ GitHub Releases.';
       case 'native/config-mismatch':
       case 'native/missing-id-token':
-        return 'Ứng dụng Android chưa khớp cấu hình Firebase (thiếu google-services.json hoặc chứng chỉ SHA-1 của APK trong Firebase Console).';
+        return `Ứng dụng Android chưa khớp cấu hình Firebase (google-services.json hoặc mã SHA-1 của APK).${detailSuffix}`;
       case 'native/no-credentials':
         return 'Không tìm thấy tài khoản Google trên thiết bị. Hãy kiểm tra đăng nhập Google Play Services trong Cài đặt Android rồi thử lại.';
       default:
-        return 'Không thể đăng nhập Google trên Android lúc này. Hãy kiểm tra kết nối mạng và cấu hình SHA-1 của bản APK.';
+        return `Không thể đăng nhập Google trên Android lúc này.${detailSuffix}`;
     }
   }
 
@@ -245,7 +289,7 @@ export function formatGoogleAuthError(error: unknown, isNative: boolean): string
     return 'Lỗi kết nối mạng khi đăng nhập Google. Vui lòng kiểm tra Internet và thử lại.';
   }
   if (isNative) {
-    return 'Không thể xác thực tài khoản Google trên ứng dụng Android. Hãy kiểm tra google-services.json và mã SHA-1 trong Firebase Console.';
+    return `Không thể xác thực tài khoản Google trên ứng dụng Android.${detailSuffix}`;
   }
   return 'Không thể đăng nhập Google lúc này. Vui lòng thử lại.';
 }

@@ -125,6 +125,21 @@ export function injectReleaseSigningConfig(appBuildGradle) {
   return next;
 }
 
+/**
+ * Idempotently enables the Google Sign-In native dependency flag required by
+ * `@capacitor-firebase/authentication` v7 inside `android/variables.gradle`.
+ */
+export function injectFirebaseGoogleGradleVariable(variablesGradle) {
+  if (/rgcfaIncludeGoogle\s*=/.test(variablesGradle)) {
+    return variablesGradle.replace(/rgcfaIncludeGoogle\s*=\s*(?:true|false)/, 'rgcfaIncludeGoogle = true');
+  }
+  const lastBrace = variablesGradle.lastIndexOf('}');
+  if (lastBrace !== -1) {
+    return `${variablesGradle.slice(0, lastBrace)}    rgcfaIncludeGoogle = true\n${variablesGradle.slice(lastBrace)}`;
+  }
+  return `${variablesGradle}\next {\n    rgcfaIncludeGoogle = true\n}\n`;
+}
+
 function readFirebaseWebClientId(projectRoot) {
   const configPath = path.join(projectRoot, 'firebase-applet-config.json');
   if (!fs.existsSync(configPath)) return '';
@@ -174,6 +189,7 @@ function main() {
   const stringsPath = path.join(resDir, 'values', 'strings.xml');
   const googleServicesPath = path.join(androidAppDir, 'google-services.json');
   const appBuildGradlePath = path.join(androidAppDir, 'build.gradle');
+  const variablesGradlePath = path.join(projectRoot, 'android', 'variables.gradle');
 
   if (!fs.existsSync(manifestPath)) {
     throw new Error(
@@ -217,8 +233,17 @@ function main() {
     }
   }
 
+  if (fs.existsSync(variablesGradlePath)) {
+    const originalVars = fs.readFileSync(variablesGradlePath, 'utf8');
+    const updatedVars = injectFirebaseGoogleGradleVariable(originalVars);
+    if (updatedVars !== originalVars) {
+      fs.writeFileSync(variablesGradlePath, updatedVars, 'utf8');
+      console.log('Enabled rgcfaIncludeGoogle = true in android/variables.gradle');
+    }
+  }
+
   copyLauncherIcons(projectRoot, resDir);
-  console.log('Configured Android APK manifest, auth strings, signing, and launcher icons.');
+  console.log('Configured Android APK manifest, auth strings, Gradle flags, signing, and icons.');
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

@@ -22,6 +22,7 @@ test('signInWithNativeGoogle returns idToken and accessToken from Credential Man
   const calls: Array<{ useCredentialManager?: boolean } | undefined> = [];
   const runtime: CapacitorRuntime = {
     isNativePlatform: () => true,
+    isPluginAvailable: (name) => name === 'FirebaseAuthentication',
     Plugins: {
       FirebaseAuthentication: {
         async signInWithGoogle(options) {
@@ -42,6 +43,49 @@ test('signInWithNativeGoogle returns idToken and accessToken from Credential Man
   assert.equal(cred.idToken, 'eyJhbGciOiJSUzI1NiJ9.mock-id-token');
   assert.equal(cred.accessToken, 'ya29.mock-access-token');
   assert.deepEqual(calls, [{ useCredentialManager: true }]);
+});
+
+test('signInWithNativeGoogle resolves plugin via Capacitor.registerPlugin when Plugins map is empty', async () => {
+  const runtime: CapacitorRuntime = {
+    isNativePlatform: () => true,
+    isPluginAvailable: (name) => name === 'FirebaseAuthentication',
+    registerPlugin<T>(name: string): T {
+      assert.equal(name, 'FirebaseAuthentication');
+      return {
+        async signInWithGoogle() {
+          return { credential: { idToken: 'registered-plugin-token' } };
+        },
+        async signOut() {},
+      } as T;
+    },
+  };
+
+  const cred = await signInWithNativeGoogle(runtime);
+  assert.equal(cred.idToken, 'registered-plugin-token');
+});
+
+test('signInWithNativeGoogle rejects cleanly when Capacitor reports plugin unavailable', async () => {
+  const runtime: CapacitorRuntime = {
+    isNativePlatform: () => true,
+    isPluginAvailable: () => false,
+    registerPlugin<T>() {
+      return {
+        async signInWithGoogle() {
+          return { credential: { idToken: 'should-not-be-called' } };
+        },
+        async signOut() {},
+      } as T;
+    },
+  };
+
+  await assert.rejects(
+    () => signInWithNativeGoogle(runtime),
+    (err: unknown) => {
+      assert.ok(err instanceof NativeGoogleAuthError);
+      assert.equal(err.code, 'native/plugin-unavailable');
+      return true;
+    }
+  );
 });
 
 test('signInWithNativeGoogle falls back to legacy Google Sign-In when Credential Manager reports no credentials', async () => {
@@ -120,7 +164,7 @@ test('signInWithNativeGoogle classifies Android SHA-1 / DEVELOPER_ERROR (code 10
       assert.equal(err.code, 'native/config-mismatch');
       const message = formatGoogleAuthError(err, true);
       assert.ok(message && message.includes('SHA-1'));
-      assert.ok(message && message.includes('google-services.json'));
+      assert.ok(message && message.includes('DEVELOPER_ERROR'));
       return true;
     }
   );

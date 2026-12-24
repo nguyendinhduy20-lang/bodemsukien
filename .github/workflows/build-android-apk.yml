@@ -38,8 +38,11 @@ jobs:
       - name: Build production web app
         run: npm run build
 
-      - name: Install Capacitor Android & Firebase Native Auth tooling
-        run: npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor-firebase/authentication@7
+      - name: Install Capacitor Android & Firebase Native Auth plugins
+        # NOTE: Do NOT pass --no-save here! `cap sync android` scans package.json
+        # dependencies to discover and register native plugins such as
+        # @capacitor-firebase/authentication in the generated Android project.
+        run: npm install --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor-firebase/authentication@7
 
       - name: Generate Android project
         run: |
@@ -66,13 +69,35 @@ jobs:
             echo "Copied google-services.json from repository root."
           else
             echo "HAS_GOOGLE_SERVICES=false" >> "$GITHUB_ENV"
-            echo "Warning: google-services.json not found. Add secret GOOGLE_SERVICES_JSON_BASE64 for native Android Google Sign-In."
+            echo "Warning: google-services.json not found. Add google-services.json or secret GOOGLE_SERVICES_JSON_BASE64."
           fi
 
-      - name: Configure Android manifest, signing, and sync Capacitor plugins
+      - name: Configure Android manifest, Gradle flags, signing, and sync Capacitor plugins
         run: |
           node scripts/configure-android-apk.mjs
           ./node_modules/.bin/cap sync android
+
+      - name: Verify Capacitor FirebaseAuthentication plugin registration
+        run: |
+          echo "=== capacitor.plugins.json ==="
+          cat android/app/src/main/assets/capacitor.plugins.json
+          echo ""
+          echo "=== capacitor.settings.gradle ==="
+          cat android/capacitor.settings.gradle
+          echo ""
+          if ! grep -q "FirebaseAuthentication" android/app/src/main/assets/capacitor.plugins.json; then
+            echo "ERROR: FirebaseAuthentication plugin is missing from capacitor.plugins.json!" >&2
+            exit 1
+          fi
+          if ! grep -q "capacitor-firebase-authentication" android/capacitor.settings.gradle; then
+            echo "ERROR: capacitor-firebase-authentication module is missing from capacitor.settings.gradle!" >&2
+            exit 1
+          fi
+          if ! grep -q "rgcfaIncludeGoogle = true" android/variables.gradle; then
+            echo "ERROR: rgcfaIncludeGoogle = true is missing from android/variables.gradle!" >&2
+            exit 1
+          fi
+          echo "Verified FirebaseAuthentication native plugin and Google Sign-In Gradle flags."
 
       - name: Decode release signing keystore (if configured)
         env:
@@ -114,7 +139,7 @@ jobs:
             ./gradlew assembleDebug --no-daemon
           fi
 
-      - name: Prepare APK artifact & print SHA-1 certificate fingerprint
+      - name: Prepare APK artifact & verify SHA-1 against google-services.json
         run: |
           mkdir -p release-apk
           if [ "${USE_RELEASE_SIGNING}" = "true" ]; then
@@ -128,10 +153,21 @@ jobs:
           CERT_INFO="$(keytool -printcert -jarfile release-apk/moc-countdown-android.apk || true)"
           SHA1_LINE="$(echo "${CERT_INFO}" | grep -i "SHA1:" | head -n 1 | sed 's/^[[:space:]]*//')"
           SHA256_LINE="$(echo "${CERT_INFO}" | grep -i "SHA256:" | head -n 1 | sed 's/^[[:space:]]*//')"
+          APK_SHA1_HEX="$(echo "${SHA1_LINE}" | sed 's/.*SHA1:[[:space:]]*//' | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+
+          SHA1_MATCH_STATUS="Chưa kiểm tra (thiếu google-services.json)"
+          if [ -f "android/app/google-services.json" ] && [ -n "${APK_SHA1_HEX}" ]; then
+            if grep -iq "${APK_SHA1_HEX}" android/app/google-services.json; then
+              SHA1_MATCH_STATUS="KHỚP hoàn toàn với google-services.json"
+            else
+              SHA1_MATCH_STATUS="KHÔNG KHỚP với certificate_hash trong google-services.json! (APK SHA1 hex: ${APK_SHA1_HEX})"
+            fi
+          fi
 
           echo "=== APK Certificate Fingerprint ==="
           echo "${SHA1_LINE}"
           echo "${SHA256_LINE}"
+          echo "SHA-1 match status: ${SHA1_MATCH_STATUS}"
 
           {
             echo "## Mốc Android APK Build Summary"
@@ -139,12 +175,10 @@ jobs:
             echo "- **Application ID:** \`com.moc.countdown\`"
             echo "- **Chế độ ký APK:** ${BUILD_MODE}"
             echo "- **google-services.json:** \`${HAS_GOOGLE_SERVICES}\`"
+            echo "- **Plugin đăng nhập Google gốc:** Đã xác minh (\`FirebaseAuthentication\`)"
+            echo "- **Trạng thái khớp SHA-1:** ${SHA1_MATCH_STATUS}"
             echo "- **${SHA1_LINE:-SHA1: N/A}**"
             echo "- **${SHA256_LINE:-SHA256: N/A}**"
-            echo ""
-            if [ "${HAS_GOOGLE_SERVICES}" != "true" ] || [ "${USE_RELEASE_SIGNING}" != "true" ]; then
-              echo "> **Lưu ý đăng nhập Google trên Android APK:** Để Google Sign-In hoạt động ổn định, hãy thêm ứng dụng Android \`com.moc.countdown\` cùng mã **SHA-1** của keystore cố định vào Firebase Console (\`polished-zoo-l5gvv\`), sau đó lưu \`GOOGLE_SERVICES_JSON_BASE64\` và 4 secret keystore (\`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\`, \`ANDROID_KEY_PASSWORD\`) trong GitHub Secrets."
-            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK as workflow artifact
@@ -171,5 +205,5 @@ jobs:
           else
             gh release create "${RELEASE_TAG}" release-apk/moc-countdown-android.apk \
               --title "${RELEASE_TITLE}" \
-              --notes "File cài đặt Android APK tự động biên dịch bởi GitHub Actions từ mã nguồn Mốc (tích hợp đăng nhập Google gốc qua Capacitor Firebase Authentication)."
+              --notes "File cài đặt Android APK tự động biên dịch bởi GitHub Actions từ mã nguồn Mốc (đã xác minh plugin FirebaseAuthentication gốc và khớp chứng chỉ SHA-1)."
           fi

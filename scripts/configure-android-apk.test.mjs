@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   googleServicesHasWebClient,
   injectAndroidPermissions,
+  injectFirebaseGoogleGradleVariable,
   injectReleaseSigningConfig,
   injectWebClientId,
 } from './configure-android-apk.mjs';
@@ -82,4 +83,20 @@ test('injectReleaseSigningConfig wires env-based release signing idempotently', 
 
   const twice = injectReleaseSigningConfig(once);
   assert.equal(twice, once);
+});
+
+test('injectFirebaseGoogleGradleVariable enables rgcfaIncludeGoogle idempotently', () => {
+  const vars = `ext {
+    minSdkVersion = 23
+    compileSdkVersion = 35
+}`;
+
+  const once = injectFirebaseGoogleGradleVariable(vars);
+  assert.ok(once.includes('rgcfaIncludeGoogle = true'));
+
+  const twice = injectFirebaseGoogleGradleVariable(once);
+  assert.equal(twice, once);
+
+  const flipped = injectFirebaseGoogleGradleVariable('ext {\n    rgcfaIncludeGoogle = false\n}');
+  assert.ok(flipped.includes('rgcfaIncludeGoogle = true'));
 });
