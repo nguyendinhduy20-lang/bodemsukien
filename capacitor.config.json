@@ -1,0 +1,13 @@
+{
+  "appId": "com.moc.countdown",
+  "appName": "Mốc",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#FFFFFF"
+  },
+  "server": {
+    "androidScheme": "https",
+    "cleartext": false
+  }
+}

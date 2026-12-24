@@ -1,0 +1,6 @@
+{
+  "name": "Mốc — Đếm ngược sự kiện",
+  "description": "Ứng dụng đếm ngược sự kiện tối giản đồng bộ thời gian thực giữa Web PWA và Android với thông báo thông minh trong vòng 1 tháng.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
