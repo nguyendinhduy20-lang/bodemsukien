@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "54079389747",
+    "project_id": "polished-zoo-l5gvv",
+    "storage_bucket": "polished-zoo-l5gvv.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:54079389747:android:08dcb9d5e9af76df6ea346",
+        "android_client_info": {
+          "package_name": "com.moc.countdown"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "54079389747-cm1gh1dfqj2rspqdk0rnsv85d1m6cgot.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.moc.countdown",
+            "certificate_hash": "b60f579878cdfad4602032a625f4d8be4af4dffc"
+          }
+        },
+        {
+          "client_id": "54079389747-b3gq0b5irinovcohv3cdb1oi4us53gb8.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBYO7snagGkNin4oYO1a8jRk2Ql82hc6IM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "54079389747-b3gq0b5irinovcohv3cdb1oi4us53gb8.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
