@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithCredential,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -36,6 +43,12 @@ import {
   filterEventsStrictlyOwnedBy,
   getUserScopedStorageKey,
 } from '../utils/userIsolation';
+import {
+  formatGoogleAuthError,
+  isNativeCapacitorPlatform,
+  signInWithNativeGoogle,
+  signOutNativeGoogle,
+} from '../utils/nativeAuth';
 
 // Legacy un-scoped keys (read-only for one-time migration after login, then purged)
 const LEGACY_LOCAL_EVENTS_KEY = 'moc_countdown_events_v2';
@@ -372,15 +385,21 @@ export function useCountdownStore() {
 
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
+    const isNative = isNativeCapacitorPlatform();
     try {
-      await signInWithPopup(auth, googleProvider);
+      if (isNative) {
+        const { idToken, accessToken } = await signInWithNativeGoogle();
+        const credential = GoogleAuthProvider.credential(idToken, accessToken);
+        await signInWithCredential(auth, credential);
+      } else {
+        await signInWithPopup(auth, googleProvider);
+      }
       showToast('Đã đăng nhập vào không gian sự kiện riêng tư của bạn.');
     } catch (error) {
-      const code = (error as { code?: string })?.code;
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        return;
+      const formatted = formatGoogleAuthError(error, isNative);
+      if (formatted) {
+        setAuthError(formatted);
       }
-      setAuthError('Không thể đăng nhập Google lúc này. Vui lòng thử lại.');
     }
   }, [showToast]);
 
@@ -390,6 +409,7 @@ export function useCountdownStore() {
       setEvents([]);
       setCustomBackgrounds({});
       setLocalMigrationCount(0);
+      await signOutNativeGoogle();
       await signOut(auth);
       showToast('Đã đăng xuất. Các sự kiện riêng tư của bạn đã được ẩn an toàn.');
     } catch {

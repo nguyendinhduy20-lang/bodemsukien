@@ -25,6 +25,117 @@ export function injectAndroidPermissions(manifestXml) {
   return manifestXml.replace('</manifest>', `${lines}\n</manifest>`);
 }
 
+function escapeXmlValue(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Returns true if google-services.json already contains a Web OAuth client
+ * (client_type === 3), in which case the Google Services Gradle plugin will
+ * auto-generate `R.string.default_web_client_id`.
+ */
+export function googleServicesHasWebClient(googleServicesJsonText) {
+  try {
+    const parsed = JSON.parse(googleServicesJsonText);
+    const clients = Array.isArray(parsed?.client) ? parsed.client : [];
+    for (const client of clients) {
+      const oauthClients = Array.isArray(client?.oauth_client) ? client.oauth_client : [];
+      if (oauthClients.some((entry) => entry?.client_type === 3 && Boolean(entry?.client_id))) {
+        return true;
+      }
+      const otherClients =
+        client?.services?.appinvite_service?.other_platform_oauth_client ?? [];
+      if (
+        Array.isArray(otherClients) &&
+        otherClients.some((entry) => entry?.client_type === 3 && Boolean(entry?.client_id))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Idempotently injects `default_web_client_id` into Android `strings.xml` when
+ * `google-services.json` is not generating it, so native Google Sign-In always
+ * resolves the Firebase project's Web OAuth Client ID.
+ */
+export function injectWebClientId(stringsXml, webClientId) {
+  const trimmed = String(webClientId || '').trim();
+  if (!trimmed) return stringsXml;
+
+  const safeValue = escapeXmlValue(trimmed);
+  const tag = `    <string name="default_web_client_id" translatable="false">${safeValue}</string>`;
+  const existingPattern = /<string\s+name="default_web_client_id"[^>]*>[\s\S]*?<\/string>/;
+
+  if (existingPattern.test(stringsXml)) {
+    return stringsXml.replace(existingPattern, tag.trim());
+  }
+  if (stringsXml.includes('</resources>')) {
+    return stringsXml.replace('</resources>', `${tag}\n</resources>`);
+  }
+  return `${stringsXml}\n${tag}\n`;
+}
+
+/**
+ * Idempotently injects an environment-variable-driven `signingConfigs.release`
+ * block into `android/app/build.gradle` so CI can sign Release APKs with a fixed
+ * SHA-1 keystore without ever storing credentials in source files.
+ */
+export function injectReleaseSigningConfig(appBuildGradle) {
+  if (appBuildGradle.includes('ANDROID_KEYSTORE_PATH')) {
+    return appBuildGradle;
+  }
+
+  const signingBlock = `    signingConfigs {
+        release {
+            if (System.getenv("ANDROID_KEYSTORE_PATH")) {
+                storeFile file(System.getenv("ANDROID_KEYSTORE_PATH"))
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {`;
+
+  let next = appBuildGradle;
+  if (next.includes('    buildTypes {')) {
+    next = next.replace('    buildTypes {', signingBlock);
+  } else if (next.includes('buildTypes {')) {
+    next = next.replace('buildTypes {', signingBlock.trimStart());
+  }
+
+  const releaseBlockPattern = /(buildTypes\s*\{[\s\S]*?release\s*\{)/;
+  if (releaseBlockPattern.test(next)) {
+    next = next.replace(
+      releaseBlockPattern,
+      `$1\n            if (System.getenv("ANDROID_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.release\n            }`
+    );
+  }
+
+  return next;
+}
+
+function readFirebaseWebClientId(projectRoot) {
+  const configPath = path.join(projectRoot, 'firebase-applet-config.json');
+  if (!fs.existsSync(configPath)) return '';
+  try {
+    const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    return typeof parsed?.oAuthClientId === 'string' ? parsed.oAuthClientId.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
 function copyLauncherIcons(projectRoot, androidResDir) {
   const icon512 = path.join(projectRoot, 'public', 'pwa-512x512.png');
   const icon192 = path.join(projectRoot, 'public', 'pwa-192x192.png');
@@ -42,7 +153,11 @@ function copyLauncherIcons(projectRoot, androidResDir) {
     const sourceFile = fs.existsSync(src) ? src : icon512;
     const targetDir = path.join(androidResDir, dir);
     if (!fs.existsSync(targetDir)) continue;
-    for (const fileName of ['ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png']) {
+    for (const fileName of [
+      'ic_launcher.png',
+      'ic_launcher_round.png',
+      'ic_launcher_foreground.png',
+    ]) {
       const targetPath = path.join(targetDir, fileName);
       if (fs.existsSync(targetPath)) {
         fs.copyFileSync(sourceFile, targetPath);
@@ -53,22 +168,57 @@ function copyLauncherIcons(projectRoot, androidResDir) {
 
 function main() {
   const projectRoot = process.cwd();
-  const manifestPath = path.join(projectRoot, 'android', 'app', 'src', 'main', 'AndroidManifest.xml');
-  const resDir = path.join(projectRoot, 'android', 'app', 'src', 'main', 'res');
+  const androidAppDir = path.join(projectRoot, 'android', 'app');
+  const manifestPath = path.join(androidAppDir, 'src', 'main', 'AndroidManifest.xml');
+  const resDir = path.join(androidAppDir, 'src', 'main', 'res');
+  const stringsPath = path.join(resDir, 'values', 'strings.xml');
+  const googleServicesPath = path.join(androidAppDir, 'google-services.json');
+  const appBuildGradlePath = path.join(androidAppDir, 'build.gradle');
 
   if (!fs.existsSync(manifestPath)) {
-    throw new Error(`AndroidManifest.xml not found at ${manifestPath}. Run "npx cap add android" first.`);
+    throw new Error(
+      `AndroidManifest.xml not found at ${manifestPath}. Run "npx cap add android" first.`
+    );
   }
 
-  const original = fs.readFileSync(manifestPath, 'utf8');
-  const updated = injectAndroidPermissions(original);
-  if (updated !== original) {
-    fs.writeFileSync(manifestPath, updated, 'utf8');
+  const originalManifest = fs.readFileSync(manifestPath, 'utf8');
+  const updatedManifest = injectAndroidPermissions(originalManifest);
+  if (updatedManifest !== originalManifest) {
+    fs.writeFileSync(manifestPath, updatedManifest, 'utf8');
     console.log('Injected Android notification and alarm permissions into AndroidManifest.xml');
   }
 
+  const hasGoogleServicesWebClient =
+    fs.existsSync(googleServicesPath) &&
+    googleServicesHasWebClient(fs.readFileSync(googleServicesPath, 'utf8'));
+
+  if (!hasGoogleServicesWebClient && fs.existsSync(stringsPath)) {
+    const webClientId = readFirebaseWebClientId(projectRoot);
+    if (webClientId) {
+      const originalStrings = fs.readFileSync(stringsPath, 'utf8');
+      const updatedStrings = injectWebClientId(originalStrings, webClientId);
+      if (updatedStrings !== originalStrings) {
+        fs.writeFileSync(stringsPath, updatedStrings, 'utf8');
+        console.log('Injected fallback default_web_client_id into strings.xml');
+      }
+    }
+  } else if (hasGoogleServicesWebClient) {
+    console.log(
+      'Detected google-services.json with Web OAuth client; Gradle will generate default_web_client_id.'
+    );
+  }
+
+  if (fs.existsSync(appBuildGradlePath)) {
+    const originalGradle = fs.readFileSync(appBuildGradlePath, 'utf8');
+    const updatedGradle = injectReleaseSigningConfig(originalGradle);
+    if (updatedGradle !== originalGradle) {
+      fs.writeFileSync(appBuildGradlePath, updatedGradle, 'utf8');
+      console.log('Configured env-based release signingConfig in android/app/build.gradle');
+    }
+  }
+
   copyLauncherIcons(projectRoot, resDir);
-  console.log('Configured Android APK launcher icons and manifest successfully.');
+  console.log('Configured Android APK manifest, auth strings, signing, and launcher icons.');
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
